@@ -95,7 +95,12 @@ export function loan(input: JsonObject): LoanPlan {
   if (!Array.isArray(zones) || zones.length > 255) {
     throw new DeskFault('invalid', 'zones must be a list of at most 255 readings');
   }
-  return {
+  const stops = input.stops;
+  if (stops !== undefined &&
+      (!Array.isArray(stops) || stops.length > 64 || stops.some(stop => typeof stop !== 'string'))) {
+    throw new DeskFault('invalid', 'stops must be a list of at most 64 institution identifiers');
+  }
+  const plan: LoanPlan = {
     id: string(input, 'id'),
     label: string(input, 'label'),
     owner: string(input, 'owner'),
@@ -104,6 +109,10 @@ export function loan(input: JsonObject): LoanPlan {
     dueAt: number(input, 'dueAt'),
     zones: zones.map(zone),
   };
+  if (stops !== undefined) {
+    plan.stops = stops as string[];
+  }
+  return plan;
 }
 
 export function clearance(input: JsonObject): Clearance {

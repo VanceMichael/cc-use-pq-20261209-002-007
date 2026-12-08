@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS zones (
   tolerance INTEGER NOT NULL CHECK(tolerance >= 0),
   PRIMARY KEY(object_id,zone,metric)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS tour_stops (
+  object_id TEXT NOT NULL REFERENCES objects(id),
+  position INTEGER NOT NULL CHECK(position >= 0),
+  institution TEXT NOT NULL REFERENCES institutions(id),
+  PRIMARY KEY(object_id,position),
+  UNIQUE(object_id,institution)
+) STRICT;
 CREATE TABLE IF NOT EXISTS surveys (
   id TEXT PRIMARY KEY,
   object_id TEXT NOT NULL REFERENCES objects(id),
@@ -43,7 +50,7 @@ CREATE TABLE IF NOT EXISTS surveys (
   fingerprint TEXT NOT NULL,
   packet BLOB NOT NULL
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS one_arrival ON surveys(object_id) WHERE phase='arrival';
+CREATE UNIQUE INDEX IF NOT EXISTS one_arrival ON surveys(object_id, institution) WHERE phase='arrival';
 CREATE INDEX IF NOT EXISTS survey_timeline ON surveys(object_id, phase, observed_at);
 CREATE TABLE IF NOT EXISTS readings (
   id TEXT NOT NULL REFERENCES surveys(id),
@@ -66,6 +73,7 @@ CREATE TABLE IF NOT EXISTS comparisons (
   observed INTEGER NOT NULL,
   tolerance INTEGER NOT NULL,
   delta INTEGER NOT NULL,
+  cumulative INTEGER NOT NULL,
   requires_review INTEGER NOT NULL CHECK(requires_review IN (0,1)),
   PRIMARY KEY(survey_id, zone, metric)
 ) STRICT;
@@ -79,10 +87,14 @@ CREATE TABLE IF NOT EXISTS clearances (
 CREATE TABLE IF NOT EXISTS handoffs (
   id TEXT PRIMARY KEY,
   request_sha TEXT NOT NULL,
-  object_id TEXT NOT NULL UNIQUE REFERENCES objects(id),
+  object_id TEXT NOT NULL REFERENCES objects(id),
+  leg INTEGER NOT NULL CHECK(leg >= 0),
+  sender TEXT NOT NULL REFERENCES institutions(id),
+  receiver TEXT NOT NULL REFERENCES institutions(id),
   survey_id TEXT NOT NULL REFERENCES surveys(id),
   issued_at INTEGER NOT NULL,
-  receipt BLOB NOT NULL
+  receipt BLOB NOT NULL,
+  UNIQUE(object_id,leg)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS actions (
   sequence INTEGER PRIMARY KEY,
@@ -92,7 +104,7 @@ CREATE TABLE IF NOT EXISTS actions (
   action_time INTEGER NOT NULL
 ) STRICT;`;
 
-const schemaVersion = 1;
+const schemaVersion = 2;
 
 export class CollectionDatabase {
   readonly query: DatabaseSync;

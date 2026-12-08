@@ -32,6 +32,7 @@ export interface LoanPlan {
   createdAt: number;
   dueAt: number;
   zones: ZonePolicy[];
+  stops?: string[];
 }
 
 export interface LoanStatus {
@@ -86,6 +87,18 @@ export class Catalogue {
     if (input.owner === input.host) {
       throw new DeskFault('invalid', 'host and owner must be different institutions');
     }
+    const onward = input.stops ?? [];
+    integer(onward.length, 'number of tour stops', 0, 64);
+    const chain = [input.host, ...onward];
+    for (const stop of chain) {
+      token(stop, 'tour stop');
+    }
+    if (new Set(chain).size !== chain.length) {
+      throw new DeskFault('invalid', 'tour stops must be distinct institutions');
+    }
+    if (chain.includes(input.owner)) {
+      throw new DeskFault('invalid', 'tour stops must not include the owner');
+    }
     const keys = new Set<string>();
     integer(input.zones.length, 'number of expected readings', 1, 255);
     for (const zone of input.zones) {
@@ -103,6 +116,9 @@ export class Catalogue {
     this.db.write(() => {
       this.requireOpen(input.owner);
       this.requireOpen(input.host);
+      for (const stop of onward) {
+        this.requireOpen(stop);
+      }
       if (this.db.query.prepare('SELECT id FROM objects WHERE id=?').get(input.id)) {
         throw new DeskFault('conflict', 'object is already registered');
       }
@@ -112,8 +128,16 @@ export class Catalogue {
       for (const zone of input.zones) {
         insert.run(input.id, zone.zone, zone.metric, zone.tolerance);
       }
+      const stop = this.db.query.prepare('INSERT INTO tour_stops VALUES(?,?,?)');
+      chain.forEach((institution, position) => stop.run(input.id, position, institution));
       this.db.log(input.id, 'loan-opened', input.host, input.createdAt);
     });
+  }
+
+  stops(id: string): string[] {
+    return (this.db.query.prepare(`SELECT institution FROM tour_stops
+      WHERE object_id=? ORDER BY position`).all(id) as unknown as { institution: string }[])
+      .map(row => row.institution);
   }
 
   requireOpen(institution: string): void {

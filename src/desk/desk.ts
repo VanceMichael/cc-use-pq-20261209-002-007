@@ -12,6 +12,15 @@ export interface LoanEvent {
   time: number;
 }
 
+export interface TransitLeg {
+  id: string;
+  leg: number;
+  from: string;
+  to: string;
+  surveyId: string;
+  issuedAt: number;
+}
+
 export interface RegisterFilter {
   stage?: 'expected' | 'held' | 'returned';
   before?: number;
@@ -45,15 +54,29 @@ export class CollectionDesk {
       const surveys = this.intake.timeline(id);
       const latest = surveys.findLast(survey => survey.phase === 'return');
       const assessment = latest ? this.conservation.get(latest.id) : null;
-      const handoff = this.db.query.prepare(
-        'SELECT id,issued_at AS issuedAt FROM handoffs WHERE object_id=?',
-      ).get(id);
+      const legs = this.db.query.prepare(`SELECT id,leg,sender AS "from",receiver AS "to",
+        survey_id AS surveyId,issued_at AS issuedAt FROM handoffs WHERE object_id=? ORDER BY leg`)
+        .all(id) as unknown as TransitLeg[];
+      const stops = this.catalogue.stops(id);
+      const position = stops.indexOf(loan.custodian);
+      const own = surveys.findLast(survey => survey.phase === 'return' &&
+        survey.institution === loan.custodian);
+      const ownAssessment = own ? this.conservation.get(own.id) : null;
+      const transit = {
+        stops,
+        next: loan.status === 'returned' || position < 0
+          ? null
+          : (position + 1 < stops.length ? stops[position + 1] : loan.owner),
+        ready: loan.status === 'held' && ownAssessment !== null && ownAssessment.state !== 'hold',
+        legs,
+      };
       return {
         loan,
         zones: this.catalogue.zones(id),
         surveys,
         assessment,
-        handoff: handoff ?? null,
+        handoff: legs.length ? { id: legs[legs.length - 1].id, issuedAt: legs[legs.length - 1].issuedAt } : null,
+        transit,
       };
     });
   }

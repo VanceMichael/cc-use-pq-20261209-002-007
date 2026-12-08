@@ -2,6 +2,8 @@
 
 展出馆记录借展物件的入馆和撤展状态。任一必测部位的变化超出约定容差时，出借机构须先复核，实物才能归还。系统同时保存原始检查包、处理记录和已签发的馆际凭据，收件方可在离线环境查看并核对。
 
+借展可以是两馆之间的直接借展，也可以声明依次经停多家展馆的巡展。巡展中实物由首站逐站交割，最后归还出借馆；每次交割签发链式馆际凭据，经停站可以核对本次接管的物件、上一站以后的变化，以及能否继续送出。
+
 ## 本地启动
 
 需要 Node.js 22.15 或更新的 Node.js 22 版本。装好锁定依赖后执行 `npm test`，或执行 `npm run build && npm run demo` 体验完整流程。演示用虚构场馆和借展记录，在回环地址启动。
@@ -12,17 +14,19 @@
 
 1. 向 `POST /institutions` 发送 JSON，字段 `id` 和 `displayName` 分别填写机构标识和名称。
 2. 在 `POST /instruments` 登记设备机构、仪器编号、校准有效期和值域。字段为 `id`、`institution`、`validFrom`、`validUntil`、`widthMax` 和 `moistureMax`。有效期含起点，排除终点。
-3. 在 `POST /loans` 登记借展物件。字段为 `id`、`label`、`owner`、`host`、`createdAt`、`dueAt` 以及 `zones`。每条区域规则包括 `zone`、`metric`（`width` 或 `moisture`）和非负整数 `tolerance`。时间用 Unix 毫秒，宽度用微米，潮湿度用千分之一百分点。
-4. 用 `application/octet-stream` 向 `POST /surveys` 上传检查包。每项必测区域和指标恰好出现一次。同一物件的返程检查按实际观察时间递增。原字节重投返回已有记录及该记录当前评价，同编号但字节不同的资料会被拒收。
-5. 返程进入隔离时，通过 `POST /surveys/{id}/clearance` 记录出借馆检查员的处置。提供 `reviewer`、`institution`、`evidence` 和 `decidedAt`。决定只作用于最新一次受到隔离的检查，之后重新测量会重新判断。
-6. 向 `POST /handoffs` 发送 `id`、`objectId`、`surveyId`、`from`、`to`、`issuedAt` 和 `seal`，收取二进制凭据。发件方是当前保管机构，收件方是出借机构，办理时间介于最后一次有效证据和借期截止之间。相同请求的重试返回相同字节。
+3. 在 `POST /loans` 登记借展物件。字段为 `id`、`label`、`owner`、`host`、`createdAt`、`dueAt` 以及 `zones`。每条区域规则包括 `zone`、`metric`（`width` 或 `moisture`）和非负整数 `tolerance`。时间用 Unix 毫秒，宽度用微米，潮湿度用千分之一百分点。巡展借展另可提供 `stops`，按经停顺序列出首站之后、归还之前依次到访的展馆；保管链为出借馆、`host`、各 `stops`、出借馆。各站必须互不相同且不得为出借馆。
+4. 用 `application/octet-stream` 向 `POST /surveys` 上传检查包。每项必测区域和指标恰好出现一次。每个经停站各记录一次入馆基线和多次返程检查；只有当前保管机构能上传，且经停站的入馆检查不得早于送抵该站的交割。同一物件的返程检查按实际观察时间递增。原字节重投返回已有记录及该记录当前评价，同编号但字节不同的资料会被拒收。
+5. 返程进入隔离时，通过 `POST /surveys/{id}/clearance` 记录出借馆检查员的处置。提供 `reviewer`、`institution`、`evidence` 和 `decidedAt`。决定只作用于最新一次受到隔离的检查，之后重新测量会重新判断。逐站变化和相对首次入馆基线的累计变化任一超出容差都会触发隔离。
+6. 向 `POST /handoffs` 发送 `id`、`objectId`、`surveyId`、`from`、`to`、`issuedAt` 和 `seal`，收取二进制凭据。发件方是当前保管机构，收件方是保管链上的下一站（最后一站为出借馆），办理时间介于最后一次有效证据、前一次交割和借期截止之间。相同请求的重试返回相同字节。凭据按站序编号并引用上一段凭据，形成交割链；只有前一站已经交割、本次测量与保管记录对应之后才能签发下一段。
 
-`GET /loans/{id}` 显示保管方、检查记录及交接。`GET /loans` 可按阶段 `stage`、期限 `before` 筛选，并使用 `limit` 和排他的物件编号 `after` 翻页。`GET /loans/{id}/history` 可按事件序号查询。到 `/surveys/{id}/packet` 和 `/handoffs/{id}/receipt` 下载原始二进制凭据。
+`GET /loans/{id}` 显示保管方、检查记录、交接及 `transit` 视图（经停序列、下一站、是否可送出和已完成的各段交割）。`GET /loans` 可按阶段 `stage`、期限 `before` 筛选，并使用 `limit` 和排他的物件编号 `after` 翻页。`GET /loans/{id}/history` 可按事件序号查询。到 `/surveys/{id}/packet` 和 `/handoffs/{id}/receipt` 下载原始二进制凭据。
 
 ## 离线核验
 
-使用 `npm start -- inspect-survey PACKET` 检查测量包并查看读数。`npm start -- verify RECEIPT` 用 `DESK_KEY` 核验已发交接。双方提供入馆和返程两份测量后，可运行 `npm start -- check-pair RECEIPT ARRIVAL RETURN` 检查两份资料是否支持回执里的比较，发现不一致时退出码为 2。回执通过指纹绑定返程包；单独提供的入馆包以交接方保存的原始资料为准。
+使用 `npm start -- inspect-survey PACKET` 检查测量包并查看读数。`npm start -- verify RECEIPT` 用 `DESK_KEY` 核验已发交接。双方提供入馆和返程两份测量后，可运行 `npm start -- check-pair RECEIPT ARRIVAL RETURN [BASELINE]` 检查资料是否支持回执里的比较；回执涉及巡展中间站时，追加首次入馆的 `BASELINE` 包可同时核对累计变化。发现不一致时退出码为 2。回执通过指纹绑定返程包；单独提供的入馆包以交接方保存的原始资料为准。
+
+巡展的收件方可能先后拿到多份馆际凭据的副本。`npm start -- verify-chain RECEIPT...` 逐份核验签名，按站序和链式引用把错序的凭据排回交割链，报告哪些仍是已完成事实（`completed`）、哪些因缺前序或链口不符而暂未生效（`pending`）、哪些是重投（`repeated`）或同站冲突（`conflicts`）。尾部截断或校验失败的文件列入 `invalid` 并以退出码 2 结束。凭据明确写着发件方、收件方和站序，任何一份副本都不会被其他地方当成自己这一站的交割。
 
 ## 包格式
 
-包头使用小端序并包含用途、记录数和正文大小，每条内层记录有独立长度。读取时检查总长度、校验值、各个字段的范围和正文剩余字节。检查包的摘要用于发现损坏，交接回执另带带密钥的校验码。无法识别的版本、非 UTF-8 文本、长度矛盾、重复测量和尾部多余字节会被拒绝。协议定义和演示场景中可查询各字段的结构。
+包头使用小端序并包含用途、记录数和正文大小，每条内层记录有独立长度。读取时检查总长度、校验值、各个字段的范围和正文剩余字节。检查包的摘要用于发现损坏，交接回执另带带密钥的校验码。回执身份记录包含站序、上一段凭据编号、本段入馆基线和首次入馆基线的指纹，测量摘要同时给出逐站变化和累计变化。无法识别的版本、非 UTF-8 文本、长度矛盾、重复测量和尾部多余字节会被拒绝。协议定义和演示场景中可查询各字段的结构。

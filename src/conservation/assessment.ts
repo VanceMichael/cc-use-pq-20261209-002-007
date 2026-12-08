@@ -10,6 +10,7 @@ export interface Comparison {
   observed: number;
   tolerance: number;
   delta: number;
+  cumulative: number;
   requiresReview: boolean;
 }
 
@@ -36,15 +37,22 @@ export class Conservation {
     const baseline = this.db.query.prepare('SELECT zone,metric,value FROM readings WHERE id=?')
       .all(arrivalId);
     const previous = new Map(baseline.map(row => [readingKey(String(row.zone), row.metric as Metric), Number(row.value)]));
+    const first = this.db.query.prepare(`SELECT id FROM surveys
+      WHERE object_id=? AND phase='arrival' ORDER BY observed_at,id LIMIT 1`).get(survey.objectId);
+    const origin = new Map((first ? this.db.query.prepare(
+      'SELECT zone,metric,value FROM readings WHERE id=?').all(String(first.id)) : [])
+      .map(row => [readingKey(String(row.zone), row.metric as Metric), Number(row.value)]));
     const observed = new Map(survey.readings.map(row => [readingKey(row.zone, row.metric), row.value]));
     const comparisons = this.catalogue.zones(survey.objectId).map(({ zone, metric, tolerance }) => {
       const key = readingKey(zone, metric);
       const before = previous.get(key);
+      const initial = origin.get(key);
       const after = observed.get(key);
-      if (before === undefined || after === undefined) {
+      if (before === undefined || initial === undefined || after === undefined) {
         throw new DeskFault('conflict', `both surveys must cover ${key}`);
       }
       const delta = after - before;
+      const cumulative = after - initial;
       return {
         zone,
         metric,
@@ -52,17 +60,18 @@ export class Conservation {
         observed: after,
         tolerance,
         delta,
-        requiresReview: Math.abs(delta) > tolerance,
+        cumulative,
+        requiresReview: Math.abs(delta) > tolerance || Math.abs(cumulative) > tolerance,
       };
     });
     const mismatches = comparisons.filter(row => row.requiresReview).length;
     const state = mismatches ? 'hold' : 'clear';
     this.db.query.prepare('INSERT INTO assessments VALUES(?,?,?,?)')
       .run(survey.id, arrivalId, state, mismatches);
-    const insert = this.db.query.prepare('INSERT INTO comparisons VALUES(?,?,?,?,?,?,?,?)');
+    const insert = this.db.query.prepare('INSERT INTO comparisons VALUES(?,?,?,?,?,?,?,?,?)');
     for (const row of comparisons) {
       insert.run(survey.id, row.zone, row.metric, row.baseline, row.observed, row.tolerance,
-        row.delta, Number(row.requiresReview));
+        row.delta, row.cumulative, Number(row.requiresReview));
     }
     return { surveyId: survey.id, arrivalId, state, mismatches, comparisons, clearance: null };
   }
@@ -115,7 +124,7 @@ export class Conservation {
     if (!row) {
       throw new DeskFault('missing', 'assessment not found');
     }
-    const comparisons = this.db.query.prepare(`SELECT zone,metric,baseline,observed,tolerance,delta,
+    const comparisons = this.db.query.prepare(`SELECT zone,metric,baseline,observed,tolerance,delta,cumulative,
       requires_review AS requiresReview FROM comparisons WHERE survey_id=? ORDER BY zone,metric`)
       .all(surveyId).map(item => ({ ...item, requiresReview: item.requiresReview === 1 })) as unknown as Comparison[];
     const clearance = this.db.query.prepare(`SELECT reviewer,institution,evidence,decided_at AS decidedAt

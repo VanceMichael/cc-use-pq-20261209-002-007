@@ -1,4 +1,4 @@
-import { readOfflinePacket, explainReceipt } from './desk/inspection.js';
+import { readOfflinePacket, explainReceipt, verifyChain } from './desk/inspection.js';
 import { CollectionDesk } from './desk/desk.js';
 import { createDeskServer } from './desk/server.js';
 import { verifyReceipt } from './custody/receipt.js';
@@ -56,21 +56,43 @@ async function run(args: string[]): Promise<void> {
       return;
     }
     case 'check-pair': {
-      if (args.length !== 4) {
-        throw new Error('Usage: npm start -- check-pair RECEIPT ARRIVAL RETURN');
+      if (args.length !== 4 && args.length !== 5) {
+        throw new Error('Usage: npm start -- check-pair RECEIPT ARRIVAL RETURN [BASELINE]');
       }
       const receipt = verifyReceipt(await readOfflinePacket(args[1], MAX_PACKET + 32), loadKey());
       const arrival = decodeSurvey(await readOfflinePacket(args[2], MAX_PACKET));
       const returned = decodeSurvey(await readOfflinePacket(args[3], MAX_PACKET));
-      const result = explainReceipt(receipt, arrival, returned);
+      const baseline = args[4] ? decodeSurvey(await readOfflinePacket(args[4], MAX_PACKET)) : undefined;
+      const result = explainReceipt(receipt, arrival, returned, baseline);
       console.log(JSON.stringify(result, null, 2));
       if (!result.consistent) {
         process.exitCode = 2;
       }
       return;
     }
+    case 'verify-chain': {
+      if (args.length < 2) {
+        throw new Error('Usage: npm start -- verify-chain RECEIPT...');
+      }
+      const key = loadKey();
+      const receipts = [];
+      const invalid: { file: string; error: string }[] = [];
+      for (const file of args.slice(1)) {
+        try {
+          receipts.push(verifyReceipt(await readOfflinePacket(file, MAX_PACKET + 32), key));
+        } catch (error) {
+          invalid.push({ file, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      const report = { ...verifyChain(receipts), invalid };
+      console.log(JSON.stringify(report, null, 2));
+      if (invalid.length || !report.consistent) {
+        process.exitCode = 2;
+      }
+      return;
+    }
     default:
-      throw new Error('Usage: npm start -- serve | verify RECEIPT | inspect-survey SURVEY | check-pair RECEIPT ARRIVAL RETURN');
+      throw new Error('Usage: npm start -- serve | verify RECEIPT | inspect-survey SURVEY | check-pair RECEIPT ARRIVAL RETURN [BASELINE] | verify-chain RECEIPT...');
   }
 }
 

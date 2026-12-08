@@ -70,16 +70,33 @@ export class Intake {
 
   private requireStage(survey: DecodedSurvey, loan: LoanStatus): string | null {
     if (survey.phase === 'arrival') {
-      if (loan.status !== 'expected') {
+      const stops = this.catalogue.stops(loan.id);
+      const position = stops.indexOf(survey.institution);
+      if (position < 0) {
+        throw new DeskFault('conflict', 'institution is not a tour stop for this object');
+      }
+      const existing = this.db.query.prepare(`SELECT id FROM surveys
+        WHERE object_id=? AND phase='arrival' AND institution=?`).get(loan.id, survey.institution);
+      if (existing) {
         throw new DeskFault('conflict', 'arrival has already been recorded');
+      }
+      if (position > 0) {
+        const delivered = this.db.query.prepare(`SELECT issued_at FROM handoffs
+          WHERE object_id=? AND receiver=? ORDER BY leg DESC LIMIT 1`).get(loan.id, survey.institution);
+        if (!delivered) {
+          throw new DeskFault('conflict', 'the custody transfer into this stop is not recorded');
+        }
+        if (survey.observedAt < Number(delivered.issued_at)) {
+          throw new DeskFault('conflict', 'arrival predates the custody transfer');
+        }
       }
       return null;
     }
     if (loan.status !== 'held') {
       throw new DeskFault('conflict', 'return measurements require a held object');
     }
-    const arrival = this.db.query.prepare("SELECT id,observed_at FROM surveys WHERE object_id=? AND phase='arrival'")
-      .get(loan.id);
+    const arrival = this.db.query.prepare(`SELECT id,observed_at FROM surveys
+      WHERE object_id=? AND phase='arrival' AND institution=?`).get(loan.id, survey.institution);
     if (!arrival || survey.observedAt <= Number(arrival.observed_at)) {
       throw new DeskFault('conflict', 'return measurements must follow the arrival survey');
     }

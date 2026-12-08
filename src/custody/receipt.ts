@@ -1,11 +1,12 @@
 import { createHmac } from 'node:crypto';
-import { decodeEnvelope, DeskFault, encodeEnvelope, Reader, sameDigest, token, Writer } from '../protocol/format.js';
+import { decodeEnvelope, DeskFault, encodeEnvelope, integer, Reader, sameDigest, token, Writer } from '../protocol/format.js';
 import { METRICS, readingKey, type Metric } from '../protocol/survey.js';
 
 export interface ReceiptEntry {
   zone: string;
   metric: Metric;
   delta: number;
+  cumulative: number;
 }
 
 export interface HandoffReceipt {
@@ -18,10 +19,27 @@ export interface HandoffReceipt {
   issuedAt: number;
   seal: string;
   clearedBy: string;
+  leg: number;
+  previous: string;
+  arrivalId: string;
+  arrivalFingerprint: string;
+  baselineId: string;
+  baselineFingerprint: string;
   entries: ReceiptEntry[];
 }
 
+function fingerprint(value: string, label: string): Buffer {
+  if (!/^[a-f0-9]{64}$/.test(value)) {
+    throw new DeskFault('invalid', `${label} is invalid`);
+  }
+  return Buffer.from(value, 'hex');
+}
+
 function identity(receipt: HandoffReceipt): Buffer {
+  integer(receipt.leg, 'handoff leg', 0, 65_535);
+  if (receipt.leg === 0 ? receipt.previous : !receipt.previous) {
+    throw new DeskFault('invalid', 'handoff chain link does not match its leg');
+  }
   const writer = new Writer();
   writer.byte(1);
   for (const [label, value] of [
@@ -32,10 +50,13 @@ function identity(receipt: HandoffReceipt): Buffer {
   }
   writer.time(receipt.issuedAt);
   writer.string(receipt.clearedBy ? token(receipt.clearedBy, 'reviewer') : '', 'reviewer', 40, true);
-  if (!/^[a-f0-9]{64}$/.test(receipt.surveyFingerprint)) {
-    throw new DeskFault('invalid', 'survey fingerprint is invalid');
-  }
-  writer.bytes(Buffer.from(receipt.surveyFingerprint, 'hex'));
+  writer.bytes(fingerprint(receipt.surveyFingerprint, 'survey fingerprint'));
+  writer.u16(receipt.leg);
+  writer.string(receipt.previous ? token(receipt.previous, 'previous handoff') : '', 'previous handoff', 40, true);
+  writer.string(token(receipt.arrivalId, 'arrival survey id'), 'arrival survey id', 40);
+  writer.bytes(fingerprint(receipt.arrivalFingerprint, 'arrival fingerprint'));
+  writer.string(token(receipt.baselineId, 'baseline survey id'), 'baseline survey id', 40);
+  writer.bytes(fingerprint(receipt.baselineFingerprint, 'baseline fingerprint'));
   return writer.finish();
 }
 
@@ -53,8 +74,21 @@ function readIdentity(reader: Reader): Omit<HandoffReceipt, 'entries'> {
   const clearance = reader.string('reviewer', 40, true);
   const clearedBy = clearance ? token(clearance, 'reviewer') : '';
   const surveyFingerprint = reader.take(32).toString('hex');
+  const leg = integer(reader.u16(), 'handoff leg', 0, 65_535);
+  const link = reader.string('previous handoff', 40, true);
+  const previous = link ? token(link, 'previous handoff') : '';
+  const arrivalId = token(reader.string('arrival survey id', 40), 'arrival survey id');
+  const arrivalFingerprint = reader.take(32).toString('hex');
+  const baselineId = token(reader.string('baseline survey id', 40), 'baseline survey id');
+  const baselineFingerprint = reader.take(32).toString('hex');
   reader.end();
-  return { id, objectId, from, to, surveyId, seal, issuedAt, clearedBy, surveyFingerprint };
+  if (leg === 0 ? previous : !previous) {
+    throw new DeskFault('invalid', 'handoff chain link does not match its leg');
+  }
+  return {
+    id, objectId, from, to, surveyId, seal, issuedAt, clearedBy, surveyFingerprint,
+    leg, previous, arrivalId, arrivalFingerprint, baselineId, baselineFingerprint,
+  };
 }
 
 function encodeEntry(entry: ReceiptEntry): Buffer {
@@ -67,6 +101,7 @@ function encodeEntry(entry: ReceiptEntry): Buffer {
   }
   writer.byte(index + 1);
   writer.i32(entry.delta);
+  writer.i32(entry.cumulative);
   return writer.finish();
 }
 
@@ -80,8 +115,9 @@ function decodeEntry(reader: Reader): ReceiptEntry {
     throw new DeskFault('invalid', 'receipt contains unsupported metric');
   }
   const delta = reader.i32();
+  const cumulative = reader.i32();
   reader.end();
-  return { zone, metric, delta };
+  return { zone, metric, delta, cumulative };
 }
 
 function sign(key: Buffer, data: Buffer): Buffer {
